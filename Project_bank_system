@@ -1,0 +1,225 @@
+import mysql.connector
+from mysql.connector import Error
+from datetime import datetime
+
+DB_CONFIG = {
+    'host': 'localhost',
+    'port': 3307,
+    'database': 'bank_db',
+    'user': 'bank_user',
+    'password': 'securepassword123'
+}
+
+def get_connection():
+    try:
+        conn = mysql.connector.connect(**DB_CONFIG)
+        if conn.is_connected():
+            return conn
+    except Error as e:
+        print(f"Cannot connect to database: {e}")
+        print("Start XAMPP → MySQL (Port 3307) must be running!")
+        exit()
+
+def init_database():
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS accounts (
+            account_number INT PRIMARY KEY,
+            name VARCHAR(100) NOT NULL,
+            age INT NOT NULL,
+            phone VARCHAR(20) NOT NULL,
+            balance DECIMAL(15,2) DEFAULT 0.00,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            account_number INT,
+            type VARCHAR(20) NOT NULL,
+            amount DECIMAL(15,2) NOT NULL,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            note VARCHAR(255),
+            FOREIGN KEY (account_number) REFERENCES accounts(account_number) ON DELETE CASCADE
+        )
+    ''')
+
+    conn.commit()
+    cursor.close()
+    conn.close()
+
+class Bank:
+    def __init__(self):
+        init_database()
+
+    def create_account(self, name, age, phone, initial_deposit=0.0):
+        if age < 18:
+            raise ValueError("Age must be 18 or above")
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT MAX(account_number) FROM accounts")
+        result = cursor.fetchone()[0]
+        acc_no = 100000 if result is None else result + 1
+
+        cursor.execute("INSERT INTO accounts (account_number, name, age, phone, balance) VALUES (%s,%s,%s,%s,%s)",
+                       (acc_no, name, age, phone, initial_deposit))
+
+        if initial_deposit > 0:
+            cursor.execute("INSERT INTO transactions (account_number, type, amount, note) VALUES (%s, %s, %s, %s)",
+                           (acc_no, 'Deposit', initial_deposit, 'Initial deposit'))
+
+        conn.commit()
+        cursor.close()
+        conn.close()
+        return acc_no
+
+    def deposit(self, acc_no, amount):
+        if amount <= 0: raise ValueError("Amount must be positive")
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT balance FROM accounts WHERE account_number=%s", (acc_no,))
+        row = cursor.fetchone()
+        if not row: raise ValueError("Account not found!")
+        new_balance = float(row[0]) + amount
+        cursor.execute("UPDATE accounts SET balance=%s WHERE account_number=%s", (new_balance, acc_no))
+        cursor.execute("INSERT INTO transactions (account_number, type, amount) VALUES (%s, %s, %s)",
+                       (acc_no, 'Deposit', amount))
+        conn.commit()
+        cursor.close()
+        conn.close()
+        return new_balance
+
+    def withdraw(self, acc_no, amount):
+        if amount <= 0: raise ValueError("Amount must be positive")
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT balance FROM accounts WHERE account_number=%s", (acc_no,))
+        row = cursor.fetchone()
+        if not row: raise ValueError("Account not found!")
+        current = float(row[0])
+        if current < amount: raise ValueError("Insufficient balance!")
+        new_balance = current - amount
+        cursor.execute("UPDATE accounts SET balance=%s WHERE account_number=%s", (new_balance, acc_no))
+        cursor.execute("INSERT INTO transactions (account_number, type, amount) VALUES (%s, %s, %s)",
+                       (acc_no, 'Withdrawal', amount))
+        conn.commit()
+        cursor.close()
+        conn.close()
+        return new_balance
+
+    def get_balance(self, acc_no):
+        conn = get_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT name, phone, balance FROM accounts WHERE account_number=%s", (acc_no,))
+        acc = cursor.fetchone()
+        cursor.close()
+        conn.close()
+        if not acc: raise ValueError("Account not found!")
+        acc['balance'] = float(acc['balance'])
+        return acc
+
+    def get_transaction_history(self, acc_no):
+        conn = get_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT type, amount, timestamp, note FROM transactions WHERE account_number=%s ORDER BY timestamp DESC",
+            (acc_no,))
+        rows = cursor.fetchall()
+        cursor.close()
+        conn.close()
+        if not rows:
+            return ["No transactions yet."]
+        return [f"{r['timestamp']} | {r['type']}: ${float(r['amount']):.2f}{f' ({r['note']})' if r['note'] else ''}" for
+                r in rows]
+
+def main():
+    bank = Bank()
+    print("BANKING SYSTEM STARTED".center(60, "="))
+
+    while True:
+        print("\n" + "=" * 60)
+        print("           BANKING SYSTEM (XAMPP Ready)")
+        print("=" * 60)
+        print("1. Create New Account")
+        print("2. Deposit Money")
+        print("3. Withdraw Money")
+        print("4. Check Balance")
+        print("5. Transaction History")
+        print("6. Search Account (Name/Phone)")
+        print("0. Exit")
+        print("-" * 60)
+
+        try:
+            choice = int(input("Enter choice: "))
+
+            if choice == 0:
+                print("\nThank you for using our bank!")
+                break
+
+            elif choice == 1:
+                print("\n" + " CREATE ACCOUNT ".center(50, "="))
+                name = input("Full Name       : ").strip()
+                age = int(input("Age             : "))
+                phone = input("Phone           : ").strip()
+                dep = float(input("Initial Deposit : $") or "0")
+
+                acc_no = bank.create_account(name, age, phone, dep)
+
+                print("\n" + " ACCOUNT CREATED SUCCESSFULLY! ".center(50, "="))
+                print(f"ACCOUNT NUMBER : {acc_no}")
+                print(f"NAME           : {name.upper()}")
+                print(f"BALANCE        : ${dep:.2f}")
+                print("=" * 50)
+
+            elif choice == 6:
+                print("\nSearch by: (a) Name  (b) Phone")
+                opt = input("Choose: ").lower()
+                conn = get_connection()
+                cursor = conn.cursor(dictionary=True)
+                if opt == 'a':
+                    n = input("Enter name: ")
+                    cursor.execute("SELECT account_number, name, phone, balance FROM accounts WHERE name LIKE %s",
+                                   (f"%{n}%",))
+                else:
+                    p = input("Enter phone: ")
+                    cursor.execute("SELECT account_number, name, phone, balance FROM accounts WHERE phone LIKE %s",
+                                   (f"%{p}%",))
+                results = cursor.fetchall()
+                cursor.close()
+                conn.close()
+                if not results:
+                    print("No account found.")
+                else:
+                    for r in results:
+                        print(f"Acc: {r['account_number']} | {r['name']} | {r['phone']} | ${r['balance']:.2f}")
+
+            elif choice in [2, 3, 4, 5]:
+                acc_no = int(input("\nAccount Number: "))
+                if choice == 2:
+                    amt = float(input("Deposit Amount: $"))
+                    bal = bank.deposit(acc_no, amt)
+                    print(f"Deposited! New Balance: ${bal:.2f}")
+                elif choice == 3:
+                    amt = float(input("Withdraw Amount: $"))
+                    bal = bank.withdraw(acc_no, amt)
+                    print(f"Withdrawn! Remaining: ${bal:.2f}")
+                elif choice == 4:
+                    info = bank.get_balance(acc_no)
+                    print(f"\nName   : {info['name']}")
+                    print(f"Balance: ${info['balance']:.2f}")
+                elif choice == 5:
+                    print(f"\nTransaction History - {acc_no}")
+                    print("-" * 50)
+                    for line in bank.get_transaction_history(acc_no):
+                        print(line)
+
+        except ValueError as e:
+            print(f"Input Error: {e}")
+        except Exception as e:
+            print(f"Error: {e}")
+
+if __name__ == "__main__":
+    main()
